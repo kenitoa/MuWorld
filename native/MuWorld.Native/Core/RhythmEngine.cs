@@ -23,6 +23,12 @@ public sealed class RhythmEngine
     private long _serial, _cursor = long.MinValue;
     private int _deadlineIndex;
     private bool _finished;
+    private decimal _weight;
+    public int JudgmentRevision { get; private set; }
+    public readonly record struct Hud(double Accuracy,int Score,int Combo,int MaxCombo,int TotalUnits,int JudgedUnits);
+    public Hud GetHud() => new(Judgments.Count>0?(double)(_weight*100m/Judgments.Count):0,
+        TotalUnits>0?(int)decimal.Round(_weight*1_000_000m/TotalUnits,0,MidpointRounding.AwayFromZero):0,
+        Combo,MaxCombo,TotalUnits,Judgments.Count);
     private readonly record struct Deadline(long TimeUs, int Index, bool Miss);
 
     public long InputOffsetUs { get; }
@@ -64,7 +70,7 @@ public sealed class RhythmEngine
     private void ResetState()
     {
         Notes = _source.Select(n => new NoteState(n)).ToList();
-        Judgments = []; Inputs = []; Combo = MaxCombo = ExtraInputs = 0;
+        Judgments = []; Inputs = []; Combo = MaxCombo = ExtraInputs = 0; _weight=0; JudgmentRevision++;
         Array.Clear(_pressed); Array.Clear(_activeHolds);
         _units.Clear(); _deadlines.Clear(); _deadlineIndex = 0;
         for (var i = 0; i < Notes.Count; i++)
@@ -107,6 +113,7 @@ public sealed class RhythmEngine
             Grade = grade, Kind = kind, Pattern = note.Pattern };
         var previous = Judgments.LastOrDefault();
         Judgments.Add(value);
+        _weight+=Weights[grade];JudgmentRevision++;
         if (previous is not null && Compare(previous, value) > 0)
         {
             Judgments.Sort(Compare); Combo = MaxCombo = 0;

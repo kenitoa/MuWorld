@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 using System.Windows;
 
 namespace MuWorld.Native;
@@ -9,6 +10,13 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // The replacement must outlive the old process before taking its single-instance mutex.
+        var restartIndex=Array.IndexOf(e.Args,"--restart-from");
+        if(restartIndex>=0){
+            if(restartIndex+1>=e.Args.Length||!int.TryParse(e.Args[restartIndex+1],out var parentId)||parentId<=0||parentId==Environment.ProcessId){Shutdown();return;}
+            try{using var parent=Process.GetProcessById(parentId);if(!parent.WaitForExit(15_000)){Shutdown();return;}}
+            catch(ArgumentException){/* The old process has already exited. */}
+        }
         if(!e.Args.Contains("--smoke")&&!e.Args.Contains("--capture")){
             instanceMutex=new Mutex(true,"Local\\MuWorld.Native",out ownsMutex);
             if(!ownsMutex){var existing=FindWindow(null,"MuWorld · Native rhythm studio");if(existing!=IntPtr.Zero){if(IsIconic(existing))ShowWindow(existing,9);SetForegroundWindow(existing);}Shutdown();return;}

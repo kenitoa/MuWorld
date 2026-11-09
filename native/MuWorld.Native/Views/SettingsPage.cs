@@ -6,18 +6,49 @@ using MuWorld.Native.Core;
 namespace MuWorld.Native;
 public partial class MainWindow
 {
+    string settingsTab="sound",settingsReturnPage="home";
+    bool settingsDetails,settingsProfiles,settingsData;
     FrameworkElement SettingsPage()
     {
-        var s=store.Settings;var p=Ui.Stack(Heading("MAKE IT YOURS","편안함도, 정확함도.","눈과 손에 맞는 환경을 만들어요. 모든 설정은 이 기기에 저장됩니다."));
-        var visual=Ui.Stack(Ui.Text("시각적 편안함",21,Ui.TextColor,true),Ui.Gap(20));
-        visual.Children.Add(Choice("시각 프리셋",new[]{("comfort","편안하게"),("focus","집중하기"),("contrast","선명하게")},s.Preset,v=>{s.Preset=v;s.Effects=v=="comfort"?15:v=="focus"?0:25;s.NoteBrightness=v=="contrast"?100:90;s.HighContrast=v=="contrast";SaveSettings();Navigate("settings");}));visual.Children.Add(Ui.Gap(21));
-        visual.Children.Add(SliderField("노트 밝기",50,100,s.NoteBrightness,5,v=>{s.NoteBrightness=v;SaveSettings();},"%"));visual.Children.Add(SliderField("배경 밝기",50,120,s.BackgroundBrightness,5,v=>{s.BackgroundBrightness=v;SaveSettings();},"%"));visual.Children.Add(SliderField("피드백 강도",0,100,s.Effects,5,v=>{s.Effects=v;SaveSettings();},"%"));visual.Children.Add(SliderField("레인 너비",75,135,s.LaneWidth,5,v=>{s.LaneWidth=v;SaveSettings();},"%"));visual.Children.Add(SliderField("노트 접근 시간",600,2200,s.ApproachMs,50,v=>{s.ApproachMs=(int)v;SaveSettings();}," ms"));visual.Children.Add(SliderField("메뉴 크기",85,115,s.UiScale,5,v=>{s.UiScale=v;SaveSettings();},"% · 다음 화면부터 적용"));visual.Children.Add(Check("타격 편차 표시",s.ShowTiming,v=>{s.ShowTiming=v;SaveSettings();}));visual.Children.Add(Check("콤보 표시",s.ShowCombo,v=>{s.ShowCombo=v;SaveSettings();}));visual.Children.Add(Check("레인별 모양과 높은 대비",s.HighContrast,v=>{s.HighContrast=v;SaveSettings();}));visual.Children.Add(Ui.Gap(10));visual.Children.Add(Ui.Text("화면 흔들림과 전체 화면 점멸은 사용하지 않습니다.",12,Ui.Dim));
-        var sound=Ui.Stack(Ui.Text("사운드 & 타이밍",21,Ui.TextColor,true),Ui.Gap(20),SliderField("음악 볼륨",0,100,s.Volume*100,1,v=>{s.Volume=v/100;SaveSettings();},"%"),SliderField("입력 사운드",0,100,s.EffectVolume*100,1,v=>{s.EffectVolume=v/100;SaveSettings();},"%"));
-        sound.Children.Add(Ui.Columns([-1,15,-1],NumberField("입력 보정 · ms",s.InputOffsetUs/1000.0,-250,250,v=>s.InputOffsetUs=(long)Math.Round(v*1000)),new Border(),NumberField("시각 보정 · ms",s.VisualOffsetUs/1000.0,-250,250,v=>s.VisualOffsetUs=(long)Math.Round(v*1000))));sound.Children.Add(Ui.Gap(12));sound.Children.Add(Ui.Text("입력 +5 ms는 측정 편차에서 정확히 5 ms를 뺍니다. 시각 보정은 노트 표시만 바꾸며 판정에 영향을 주지 않습니다.",12,Ui.Muted));sound.Children.Add(Ui.Gap(16));sound.Children.Add(Ui.Button("32박으로 입력 타이밍 보정하기  →",()=>_=StartCalibration(),true));sound.Children.Add(Ui.Rule());
-        sound.Children.Add(Ui.Text("네이티브 오디오 장치",15,Ui.TextColor,true));sound.Children.Add(Ui.Gap(8));sound.Children.Add(Ui.Text($"{audio.Info.DeviceName}\n{audio.Info.SampleRate:N0} Hz · {audio.Info.ClockSource}\n장치 보고 지연: {(audio.Info.ReportedLatencyMs.HasValue?$"{audio.Info.ReportedLatencyMs:0.00} ms":"미측정")}",12,Ui.Muted));sound.Children.Add(Ui.Gap(10));sound.Children.Add(Ui.Text("설정값의 산술 적용과 물리적인 무지연은 다릅니다. Windows Raw Input의 수신 시각을 기록하며, 키보드 자체의 스캔 지연과 오디오 출력 경로의 변동까지 0 ms로 보장할 수는 없습니다.",12,Ui.Dim));sound.Children.Add(Ui.Rule());sound.Children.Add(Ui.Text("키 배치",17,Ui.TextColor,true));sound.Children.Add(Ui.Gap(12));var keys=Ui.Row();for(var i=0;i<4;i++){var lane=i;keys.Children.Add(Ui.Margin(Ui.Button(bindingLane==lane?"입력 대기…":$"{i+1}  ·  {KeyName(i)}",()=>{bindingLane=lane;Navigate("settings");Notify("새 키를 누르세요. ESC로 취소합니다.");}),0,0,9));}sound.Children.Add(keys);sound.Children.Add(Ui.Gap(10));sound.Children.Add(Ui.Text("ESC 일시정지   ·   F11 전체 화면",12,Ui.Dim));
-        p.Children.Add(Ui.Columns([-1,24,-1],Ui.Card(visual),new Border(),Ui.Card(sound)));p.Children.Add(Ui.Gap(24));
-        var profiles=Ui.Stack(Ui.Text("장치별 프로필",21,Ui.TextColor,true),Ui.Gap(8),Ui.Text("헤드폰이나 키보드가 바뀌면, 맞춰 둔 보정값과 키 배치를 불러오세요.",13,Ui.Muted),Ui.Gap(17));var name=new TextBox{Text="나의 장치",Width=220};profiles.Children.Add(Ui.Row(name,Ui.Margin(Ui.Button("현재 설정 저장",()=>{store.Profiles.Add(new CalibrationProfile{Name=name.Text.Trim().Length>0?name.Text.Trim():"나의 장치",InputOffsetUs=s.InputOffsetUs,VisualOffsetUs=s.VisualOffsetUs,Keys=s.Keys.ToArray(),DeviceId=audio.Info.DeviceId,DeviceName=audio.Info.DeviceName,UpdatedAt=DateTimeOffset.UtcNow});store.Save();Navigate("settings");}),10)));profiles.Children.Add(Ui.Gap(13));foreach(var profile in store.Profiles){var row=Ui.Columns([-1,90,90],Ui.Stack(Ui.Text(profile.Name,15,Ui.TextColor,true),Ui.Gap(5),Ui.Text($"입력 {profile.InputOffsetUs/1000.0:+0.###;-0.###;0} ms · {profile.DeviceName}",11,Ui.Muted)),Ui.Margin(Ui.Button("적용",()=>{s.InputOffsetUs=profile.InputOffsetUs;s.VisualOffsetUs=profile.VisualOffsetUs;s.Keys=profile.Keys.ToArray();SaveSettings();Navigate("settings");Notify(profile.Name+" 프로필을 적용했습니다.");}),0,0,8),Ui.Button("삭제",()=>{store.Profiles.Remove(profile);store.Save();Navigate("settings");}));profiles.Children.Add(Ui.Margin(row,0,8,0,8));}p.Children.Add(Ui.Card(profiles));p.Children.Add(Ui.Gap(23));
-        var data=Ui.Stack(Ui.Text("내 기록 관리",21,Ui.TextColor,true),Ui.Gap(9),Ui.Text("서버와 계정 없이 동작합니다. 다른 기기로 옮길 때 백업 파일을 사용하세요.",13,Ui.Muted),Ui.Gap(19),Ui.Row(Ui.Button("백업 내보내기",ExportBackup),Ui.Margin(Ui.Button("백업 가져오기",ImportBackup),10)));p.Children.Add(Ui.Card(data));return p;
+        var s=store.Settings;
+        var back=Ui.Button("‹  돌아가기",()=>Navigate(settingsReturnPage));back.HorizontalAlignment=HorizontalAlignment.Left;back.Background=System.Windows.Media.Brushes.Transparent;back.BorderThickness=new Thickness(0);back.Padding=new Thickness(0,8,16,8);
+        var title=Ui.Columns([-1,-1],Ui.Text("setting",32,Ui.TextColor,true),Ui.Text("변경 사항은 자동으로 저장돼요",12,Ui.Dim));((TextBlock)title.Children[1]).HorizontalAlignment=HorizontalAlignment.Right;
+        var tabs=Ui.Columns([-1,-1,-1]);int column=0;
+        foreach(var (id,label) in new[]{("sound","소리"),("display","화면"),("controls","조작")}){
+            var button=Ui.Button(label,()=>{settingsTab=id;bindingLane=-1;Notify("");settingsDetails=false;Navigate("settings");},settingsTab==id);button.Margin=new Thickness(0,0,8,0);button.Padding=new Thickness(20,12,20,12);Grid.SetColumn(button,column++);tabs.Children.Add(button);
+        }
+        var body=new StackPanel();
+        if(settingsTab=="sound"){
+            body.Children.Add(PreciseSetting("음악",s.Volume*100,0,100,.1,1,"%",v=>s.Volume=v/100));
+            body.Children.Add(PreciseSetting("타격 효과음",s.EffectVolume*100,0,100,.1,1,"%",v=>s.EffectVolume=v/100));
+            body.Children.Add(Ui.Rule());body.Children.Add(Ui.Text("소리와 입력이 어긋나나요?",17,Ui.TextColor,true));body.Children.Add(Ui.Gap(8));body.Children.Add(Ui.Text("박자에 맞춰 두드리면 내 타이밍을 찾을 수 있어요.",13,Ui.Muted));body.Children.Add(Ui.Gap(16));body.Children.Add(Ui.Button("타이밍 맞추기",()=>_=StartCalibration()));
+            var timing=ExpertTimingSettings();
+            body.Children.Add(Ui.Gap(18));body.Children.Add(SettingsExpander("보정값 직접 조절",timing,settingsDetails,v=>settingsDetails=v));
+        }else if(settingsTab=="display"){
+            body.Children.Add(Choice("화면 스타일",new[]{("comfort","편안하게"),("focus","집중하기"),("contrast","선명하게")},s.Preset,v=>{s.Preset=v;s.Effects=v=="comfort"?15:v=="focus"?0:25;s.NoteBrightness=v=="contrast"?100:90;s.HighContrast=v=="contrast";SaveSettings();Navigate("settings");}));body.Children.Add(Ui.Gap(20));
+            body.Children.Add(PreciseSetting("노트 밝기",s.NoteBrightness,10,150,.1,1,"%",v=>s.NoteBrightness=v));
+            body.Children.Add(Check("콤보 표시",s.ShowCombo,v=>{s.ShowCombo=v;SaveSettings();}));body.Children.Add(Check("색과 모양으로 레인 구분",s.HighContrast,v=>{s.HighContrast=v;SaveSettings();}));
+            var details=ExpertDisplaySettings();
+            body.Children.Add(Ui.Gap(18));body.Children.Add(SettingsExpander("화면 세부 조절",details,settingsDetails,v=>settingsDetails=v));
+        }else{
+            body.Children.Add(Ui.Text("누를 키를 선택해 바꿔보세요",17,Ui.TextColor,true));body.Children.Add(Ui.Gap(8));body.Children.Add(Ui.Text("왼쪽 레인부터 순서대로 표시돼요.",13,Ui.Muted));body.Children.Add(Ui.Gap(20));
+            var keys=Ui.Columns([-1,-1,-1,-1]);for(int i=0;i<4;i++){var lane=i;var button=Ui.Button(bindingLane==lane?"새 키 입력…":KeyName(lane),()=>{bindingLane=lane;Navigate("settings");Notify("새 키를 누르세요. ESC로 취소합니다.");},bindingLane==lane);button.FontSize=24;button.Padding=new Thickness(10,20,10,20);button.Margin=new Thickness(0,0,8,0);var key=Ui.Stack(button,Ui.Gap(8),Ui.Text($"{lane+1}번 레인",11,Ui.Dim));Grid.SetColumn(key,lane);keys.Children.Add(key);}body.Children.Add(keys);body.Children.Add(Ui.Rule());body.Children.Add(Ui.Text("ESC  일시정지     ·     F11  전체 화면",13,Ui.Muted));
+            body.Children.Add(Ui.Gap(24));body.Children.Add(SettingsExpander("\uC5F0\uC2B5 \uC815\uBC00 \uC124\uC815",ExpertPracticeSettings(),settingsDetails,v=>settingsDetails=v));body.Children.Add(Ui.Gap(14));body.Children.Add(SettingsExpander("장치별 전체 설정 저장",ProfileSettings(),settingsProfiles,v=>settingsProfiles=v));
+        }
+        var data=Ui.Stack(Ui.Gap(16),Ui.Text("기록과 설정을 파일로 보관하거나 다른 기기로 옮겨요.",13,Ui.Muted),Ui.Gap(16),Ui.Row(Ui.Button("백업 저장",ExportBackup),Ui.Margin(Ui.Button("백업 불러오기",ImportBackup),10)));
+        var restart=Ui.Button("RESTART APP",RestartApplication);restart.ToolTip="현재 설정을 저장하고 앱 전체를 다시 실행합니다.";restart.Padding=new Thickness(14,10,14,10);
+        var p=Ui.Stack(Ui.Columns([-1,160],back,restart),Ui.Gap(12),title,Ui.Gap(24),tabs,Ui.Gap(20),Ui.Card(body,padding:28),Ui.Gap(18),SettingsExpander("기록·백업 관리",data,settingsData,v=>settingsData=v));p.Width=Math.Min(760,Math.Max(400,(ActualWidth-90)/(store.Settings.UiScale/100)));p.HorizontalAlignment=HorizontalAlignment.Center;return p;
+    }
+    Expander SettingsExpander(string title,UIElement content,bool expanded,Action<bool> changed)
+    {
+        var expander=new Expander{Header=title,Content=content,IsExpanded=expanded,Foreground=Ui.Brush(Ui.Muted),FontSize=13,Padding=new Thickness(2,8,2,8),HorizontalContentAlignment=HorizontalAlignment.Stretch};expander.Expanded+=(_,_)=>changed(true);expander.Collapsed+=(_,_)=>changed(false);return expander;
+    }
+    FrameworkElement ProfileSettings()
+    {
+        var s=store.Settings;var name=new TextBox{MaxLength=80,Text="나의 장치",Width=220};
+        var save=Ui.Button("현재 설정 저장",()=>{store.Profiles.Add(new CalibrationProfile{Configuration=s.Clone(),Name=string.IsNullOrWhiteSpace(name.Text)?"나의 장치":name.Text.Trim(),InputOffsetUs=s.InputOffsetUs,VisualOffsetUs=s.VisualOffsetUs,Keys=s.Keys.ToArray(),DeviceId=audio.Info.DeviceId,DeviceName=audio.Info.DeviceName,UpdatedAt=DateTimeOffset.UtcNow});store.Save();Navigate("settings");});save.IsEnabled=store.Profiles.Count<30;
+        var profiles=Ui.Stack(Ui.Gap(18),Ui.Text("소리·화면·키·연습 조건을 하나의 프로필로 보관해요. 이전에 저장한 프로필은 키와 보정값을 불러와요.",13,Ui.Muted),Ui.Gap(12),Ui.Row(name,Ui.Margin(save,10)),Ui.Gap(12));
+        foreach(var profile in store.Profiles){var row=Ui.Columns([-1,80,80],Ui.Stack(Ui.Text(profile.Name,15,Ui.TextColor,true),Ui.Gap(5),Ui.Text(profile.DeviceName,11,Ui.Dim)),Ui.Margin(Ui.Button("적용",()=>{if(profile.Configuration is { } saved)store.Settings=saved.Clone();else{s.InputOffsetUs=profile.InputOffsetUs;s.VisualOffsetUs=profile.VisualOffsetUs;s.Keys=profile.Keys.ToArray();}SaveSettings();Navigate("settings");Notify(profile.Name+" 프로필을 적용했습니다.");}),0,0,8),Ui.Button("삭제",()=>{store.Profiles.Remove(profile);store.Save();Navigate("settings");}));profiles.Children.Add(Ui.Margin(row,0,8,0,8));}return profiles;
     }
     void ExportBackup(){var d=new SaveFileDialog{FileName=$"MuWorld-backup-{DateTime.Now:yyyyMMdd}.json",Filter="MuWorld 백업|*.json"};if(d.ShowDialog(this)==true){store.ExportBackup(d.FileName);Notify("백업을 저장했습니다.");}}
     void ImportBackup(){var d=new OpenFileDialog{Filter="MuWorld 백업|*.json"};if(d.ShowDialog(this)==true){try{store.ImportBackup(d.FileName);Navigate("settings");Notify("백업을 검증하고 가져왔습니다.");}catch(Exception e){Notify("백업을 가져오지 못했습니다. "+e.Message);}}}

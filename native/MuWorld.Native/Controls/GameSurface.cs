@@ -7,6 +7,9 @@ namespace MuWorld.Native.Controls;
 public sealed class GameSurface : FrameworkElement
 {
     public RhythmEngine? Engine {get;set;}
+    internal bool TrackPerformance {get;set;}
+    internal List<double> RenderMilliseconds {get;}=new();
+    internal List<long> RenderAllocatedBytes {get;}=new();
     public Settings Settings {get;set;}=new();
     public decimal Rate {get;set;}=1;
     public long TimeUs {get;set;}
@@ -16,49 +19,98 @@ public sealed class GameSurface : FrameworkElement
     public Judgment? LastJudgment {get;set;}
     public long LastJudgmentAt {get;set;}
     public bool[] Pressed {get;}=new bool[4];
-    static readonly string[] colors=["#BDB4EB","#D2ED9D","#D2ED9D","#BDB4EB"];
+    public string Accent {get;set;}=Ui.Lime;
+    public int Bpm {get;set;}=120;
+    readonly long[] impactAt=[long.MinValue,long.MinValue,long.MinValue,long.MinValue];
+    readonly string[] impactGrade=new string[4];
+    static readonly string[] colors=["#9EAFFF","#79E5E0","#79E5E0","#9EAFFF"];
+    readonly LinearGradientBrush[] inputBeams=Enumerable.Range(0,4).Select(lane=>{var c=(Color)ColorConverter.ConvertFromString(colors[lane]);var b=new LinearGradientBrush(Colors.Transparent,c,90);b.Freeze();return b;}).ToArray();
+    public void AddImpact(Judgment judgment,long time){if(judgment.Grade=="MISS"||judgment.Lane is <0 or >3)return;impactAt[judgment.Lane]=time;impactGrade[judgment.Lane]=judgment.Grade;}
     static readonly Typeface font=new(new FontFamily("pack://application:,,,/MuWorld;component/Assets/Fonts/#Pretendard, Segoe UI, Malgun Gothic"),FontStyles.Normal,FontWeights.Normal,FontStretches.Normal);
-    void Txt(DrawingContext dc,string text,double x,double y,double size,string color,bool center=false){var f=new FormattedText(text,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,font,size,Ui.Brush(color),VisualTreeHelper.GetDpi(this).PixelsPerDip);dc.DrawText(f,new Point(center?x-f.Width/2:x,y));}
+    readonly Dictionary<(string Text,double Size,string Color,double Dpi),(DrawingGroup Drawing,double Width)> textCache=new();
+    readonly Dictionary<(string Color,double Width),Pen> penCache=new();
+    readonly SolidColorBrush[] noteBrushes=new SolidColorBrush[4],holdBrushes=new SolidColorBrush[4];
+    (bool Contrast,double Brightness)? palette;
+    RhythmEngine? snapshotEngine;int snapshotRevision=-1;RunSummary? arcadeSummary;
+    Pen Stroke(string color,double width){var key=(color,width);if(!penCache.TryGetValue(key,out var pen)){pen=new Pen(Ui.Brush(color),width);pen.Freeze();penCache[key]=pen;}return pen;}
+    void EnsurePalette(){var key=(Settings.HighContrast,Settings.NoteBrightness);if(palette==key)return;palette=key;var level=Math.Clamp(Settings.NoteBrightness/100,0,1.5);for(int lane=0;lane<4;lane++){var color=(Color)ColorConverter.ConvertFromString(Settings.HighContrast?(lane%2==0?"#D4CCFF":"#E3FFB1"):colors[lane]);color=Color.FromRgb((byte)Math.Clamp(Math.Round(color.R*level),0,255),(byte)Math.Clamp(Math.Round(color.G*level),0,255),(byte)Math.Clamp(Math.Round(color.B*level),0,255));noteBrushes[lane]=new SolidColorBrush(color);noteBrushes[lane].Freeze();holdBrushes[lane]=new SolidColorBrush(Color.FromArgb(75,color.R,color.G,color.B));holdBrushes[lane].Freeze();}}
+    void Txt(DrawingContext dc,string text,double x,double y,double size,string color,bool center=false){
+        var dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;var key=(text,size,color,dpi);
+        if(!textCache.TryGetValue(key,out var entry)){
+            if(textCache.Count>=1024)textCache.Clear();
+            var f=new FormattedText(text,CultureInfo.CurrentCulture,FlowDirection.LeftToRight,font,size,Ui.Brush(color),dpi);
+            var drawing=new DrawingGroup();using(var writer=drawing.Open())writer.DrawText(f,new Point(0,0));drawing.Freeze();entry=(drawing,f.Width);textCache[key]=entry;
+        }
+        dc.PushTransform(new TranslateTransform(center?x-entry.Width/2:x,y));dc.DrawDrawing(entry.Drawing);dc.Pop();
+    }
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);var w=ActualWidth;var h=ActualHeight;if(w<=0||h<180||Engine==null)return;
-        var railMaximum=Math.Max(160,w-(Arcade==null?400:520));var trackW=Math.Clamp(Math.Min(w*.48,460)*Settings.LaneWidth/100,Math.Min(240,railMaximum),railMaximum);var left=(w-trackW)/2;var laneW=trackW/4;var line=h*.79;var top=25.0;var approach=Math.Max(1,Settings.ApproachMs*1000*(double)Rate);var visualNow=TimeUs+Settings.VisualOffsetUs*(double)Rate;var brightness=Math.Clamp(Settings.BackgroundBrightness/100,0,1.5);
+        var renderStart=TrackPerformance?System.Diagnostics.Stopwatch.GetTimestamp():0;var allocatedStart=TrackPerformance?GC.GetAllocatedBytesForCurrentThread():0;
+        var railMaximum=Math.Max(160,w-(Arcade==null?400:520));var trackW=Math.Clamp(Math.Min(w*.48,460)*Settings.LaneWidth/100,Math.Min(240,railMaximum),railMaximum);var left=(w-trackW)/2;var laneW=trackW/4;var line=h*Settings.JudgmentLinePercent/100;var top=25.0;var approach=Math.Max(1,Settings.ApproachMs*1000*(double)Rate);var visualNow=TimeUs+Settings.VisualOffsetUs*(double)Rate;var brightness=Math.Clamp(Settings.BackgroundBrightness/100,0,1.5);
+        EnsurePalette();
         var bg=Color.FromRgb((byte)(18*brightness),(byte)(23*brightness),(byte)(31*brightness));dc.DrawRectangle(new SolidColorBrush(bg),null,new Rect(0,0,w,h));
-        dc.DrawRoundedRectangle(Ui.Brush("#171D27"),new Pen(Ui.Brush("#303A49"),1),new Rect(left,top,trackW,h-top-25),10,10);
+        var phase=Arcade?.PhaseAt(TimeUs)??"play";var hide=Arcade?.Kind=="silence"&&phase=="silent";
+        var summary=Engine.GetHud();
+        dc.DrawRoundedRectangle(Ui.Brush("#0C1220"),Stroke("#303A49",1),new Rect(left,top,trackW,h-top-25),5,5);
+        dc.PushOpacity(.1);dc.DrawLine(Stroke(Accent,1),new Point(0,h*.88),new Point(left,top));dc.DrawLine(Stroke(Accent,1),new Point(w,h*.88),new Point(left+trackW,top));dc.Pop();
+        dc.PushOpacity(.35);dc.DrawLine(Stroke(Accent,3),new Point(left-4,top),new Point(left-4,h-25));dc.DrawLine(Stroke(Accent,3),new Point(left+trackW+4,top),new Point(left+trackW+4,h-25));dc.Pop();
         for(int lane=0;lane<4;lane++){
-            if(lane%2==1)dc.DrawRectangle(Ui.Brush("#1A212C"),null,new Rect(left+lane*laneW,top,laneW,h-top-25));
-            if(lane>0)dc.DrawLine(new Pen(Ui.Brush("#2C3543"),1),new Point(left+laneW*lane,top),new Point(left+laneW*lane,h-25));
-            if(Pressed[lane]&&Settings.Effects>0)dc.DrawRectangle(new SolidColorBrush(Color.FromArgb((byte)(16+Settings.Effects*.35),189,205,164)),null,new Rect(left+lane*laneW,line-90,laneW,145));
+            if(lane%2==1)dc.DrawRectangle(Ui.Brush("#111A2B"),null,new Rect(left+lane*laneW,top,laneW,h-top-25));
+            if(lane>0)dc.DrawLine(Stroke("#2C3543",1),new Point(left+laneW*lane,top),new Point(left+laneW*lane,h-25));
+            if(Pressed[lane]&&Settings.Effects>0){dc.PushOpacity(.15+Math.Clamp(Settings.Effects/100,0,1)*.3);dc.DrawRectangle(inputBeams[lane],null,new Rect(left+lane*laneW+1,Math.Max(top,line-230),laneW-2,Math.Min(230,line-top)));dc.Pop();}
+            dc.DrawRoundedRectangle(Ui.Brush(Pressed[lane]?colors[lane]:"#243149"),null,new Rect(left+lane*laneW+9,line+20,laneW-18,4),2,2);
             var active=Arcade==null||Arcade.ActiveLanes.Contains(lane);Txt(dc,active?System.Windows.Input.KeyInterop.KeyFromVirtualKey(Settings.Keys[lane]).ToString():"·",left+laneW*(lane+.5),line+37,20,active&&Pressed[lane]?Ui.Lime:active?"#A7B1C0":"#525E6C",true);
             if(Settings.HighContrast)Txt(dc,new[]{"○","◇","△","□"}[lane],left+laneW*(lane+.5),line+69,15,Ui.Muted,true);
         }
-        var phase=Arcade?.PhaseAt(TimeUs)??"play";var hide=Arcade?.Kind=="silence"&&phase=="silent";
+        if(!hide&&Settings.ShowCombo&&Arcade==null&&summary.Combo>0){dc.PushOpacity(.24);Txt(dc,summary.Combo.ToString("D3"),w/2,line*.37,64,Ui.TextColor,true);Txt(dc,"COMBO",w/2,line*.37+73,11,Accent,true);dc.Pop();}
         if(!hide&&Arcade?.Kind is not ("echo" or "route")){
             dc.PushClip(new RectangleGeometry(new Rect(left,top,trackW,Math.Max(1,line-top+15))));
             foreach(var n in Engine.Notes){
+                if(n.TimeUs>visualNow+approach)break;
                 if(n.State=="miss"||n.HoldState is "complete" or "broken")continue;
                 var y=line-(n.TimeUs-visualNow)/approach*(line-top);var x=left+n.Lane*laneW+8;var width=laneW-16;
-                var color=(Color)ColorConverter.ConvertFromString(Settings.HighContrast?(n.Lane%2==0?"#D4CCFF":"#E3FFB1"):colors[n.Lane]);var level=Math.Clamp(Settings.NoteBrightness/100,0,1.5);color=Color.FromRgb((byte)Math.Clamp(Math.Round(color.R*level),0,255),(byte)Math.Clamp(Math.Round(color.G*level),0,255),(byte)Math.Clamp(Math.Round(color.B*level),0,255));var brush=new SolidColorBrush(color);
-                if(n.EndUs.HasValue){var tailY=line-(n.EndUs.Value-visualNow)/approach*(line-top);if(y<top-20||tailY>line+15)continue;var head=Math.Clamp(n.State=="hit"?line:y,top,line+12);var tail=Math.Clamp(tailY,top,line+12);if(head>tail){var holdBrush=new SolidColorBrush(Color.FromArgb(75,color.R,color.G,color.B));dc.DrawRoundedRectangle(holdBrush,null,new Rect(x+width*.18,tail,width*.64,head-tail),3,3);}if(tailY>=top&&tailY<=line+12)dc.DrawRoundedRectangle(brush,null,new Rect(x+width*.18,tailY-2,width*.64,5),2,2);}
+                if(!n.EndUs.HasValue&&(n.State=="hit"||y<top||y>line+40))continue;
+                var brush=noteBrushes[n.Lane];
+                if(n.EndUs.HasValue){var tailY=line-(n.EndUs.Value-visualNow)/approach*(line-top);if(y<top-20||tailY>line+15)continue;var head=Math.Clamp(n.State=="hit"?line:y,top,line+12);var tail=Math.Clamp(tailY,top,line+12);if(head>tail){var holdBrush=holdBrushes[n.Lane];dc.DrawRoundedRectangle(holdBrush,null,new Rect(x+width*.18,tail,width*.64,head-tail),3,3);}if(tailY>=top&&tailY<=line+12)dc.DrawRoundedRectangle(brush,null,new Rect(x+width*.18,tailY-2,width*.64,5),2,2);}
                 if(n.State=="hit")continue;if(y<top||y>line+40)continue;
-                if(Arcade?.Kind=="guard"){var shape=new StreamGeometry();using(var path=shape.Open()){path.BeginFigure(new Point(x,y-6),true,true);path.LineTo(new Point(x+width,y-6),true,false);path.LineTo(new Point(x+width*.85,y+7),true,false);path.LineTo(new Point(x+width*.15,y+7),true,false);}dc.DrawGeometry(brush,null,shape);}else dc.DrawRoundedRectangle(brush,null,new Rect(x,y-5,width,11),3,3);dc.DrawLine(new Pen(Ui.Brush("#EBF3DF"),1),new Point(x+4,y-4),new Point(x+width-4,y-4));
+                if(Arcade?.Kind=="guard"){var shape=new StreamGeometry();using(var path=shape.Open()){path.BeginFigure(new Point(x,y-6),true,true);path.LineTo(new Point(x+width,y-6),true,false);path.LineTo(new Point(x+width*.85,y+7),true,false);path.LineTo(new Point(x+width*.15,y+7),true,false);}dc.DrawGeometry(brush,null,shape);}else dc.DrawRoundedRectangle(brush,null,new Rect(x,y-Settings.NoteHeight/2,width,Settings.NoteHeight),3,3);dc.DrawLine(Stroke("#EBF3DF",1),new Point(x+4,y-Settings.NoteHeight/2+1),new Point(x+width-4,y-Settings.NoteHeight/2+1));
                 if(Settings.HighContrast)dc.DrawEllipse(Ui.Brush("#18201D"),null,new Point(x+width/2,y),2+n.Lane*.4,2+n.Lane*.4);
             }
             dc.Pop();
         }else if(hide)Txt(dc,"내 안의 박자를 따라가요",w/2,line-110,16,Ui.Muted,true);
-        dc.DrawLine(new Pen(Ui.Brush("#D5DECA"),2),new Point(left+1,line),new Point(left+trackW-1,line));
+        if(Settings.Effects>0){dc.PushOpacity(.12);dc.DrawRectangle(Ui.Brush(Accent),null,new Rect(left,line-4,trackW,11));dc.Pop();}
+        dc.DrawLine(Stroke(Accent,2),new Point(left+1,line),new Point(left+trackW-1,line));
+        if(!hide&&Settings.Effects>0)DrawImpacts(dc,left,laneW,line,top);
         dc.DrawRectangle(Ui.Brush("#111720"),null,new Rect(left+1,0,trackW-2,24));
-        var summary=Engine.Snapshot();
         var hudX=Arcade==null?left-155:left+trackW+35;var hudY=Arcade==null?line-150:185;
-        if(!hide){Txt(dc,"ACCURACY",hudX,hudY,10,Ui.Dim);Txt(dc,summary.JudgedUnits>0?$"{summary.Accuracy:0.00}%":"—",hudX,hudY+22,27,Ui.Lime);}
-        if(!hide&&Settings.ShowCombo){var comboY=Arcade==null?line-150:285;Txt(dc,"COMBO",left+trackW+35,comboY,10,Ui.Dim);Txt(dc,summary.Combo.ToString("D3"),left+trackW+35,comboY+22,36,Ui.TextColor);}
+        if(!hide&&Settings.ShowAccuracy){Txt(dc,"ACCURACY",hudX,hudY,10,Ui.Dim);Txt(dc,summary.JudgedUnits>0?$"{summary.Accuracy:0.00}%":"—",hudX,hudY+22,27,Ui.Lime);}
+        if(!hide&&Settings.ShowCombo){var comboY=Arcade==null?line-150:285;Txt(dc,"COMBO",left+trackW+35,comboY,10,Ui.Dim);Txt(dc,summary.Combo.ToString("D3"),left+trackW+35,comboY+22,42,Ui.TextColor);}
         if(!hide&&LastJudgment!=null&&TimeUs>=LastJudgmentAt&&TimeUs-LastJudgmentAt<(long)(650_000*(double)Rate)){
-            Txt(dc,LastJudgment.Grade,w/2,line-69,20,LastJudgment.Grade=="MISS"?"#DFAB9D":Ui.Lime,true);
+            if(Settings.ShowJudgment)Txt(dc,LastJudgment.Grade,w/2,line-83,27,LastJudgment.Grade=="MISS"?"#FF8AAE":LastJudgment.Grade=="PERFECT"?"#74E8C2":Ui.Lime,true);
             if(Settings.ShowTiming&&LastJudgment.DeltaUs.HasValue)Txt(dc,$"{LastJudgment.DeltaUs/1000:+0.0;-0.0;0.0} ms",w/2,line-42,12,Ui.Muted,true);
         }
-        if(Arcade!=null)DrawArcade(dc,left,trackW,h,summary,phase);
-        if(TimeUs<FromUs){var countdownY=Arcade==null?h*.35:line-70;Txt(dc,Math.Max(1,(int)Math.Ceiling((FromUs-TimeUs)/1_000_000.0/(double)Rate)).ToString(),w/2,countdownY,Arcade==null?76:38,Ui.Lime,true);Txt(dc,"편안하게, 준비해요",w/2,countdownY+(Arcade==null?92:48),12,Ui.Muted,true);}
+        if(Arcade!=null){if(snapshotEngine!=Engine||snapshotRevision!=Engine.JudgmentRevision){snapshotEngine=Engine;snapshotRevision=Engine.JudgmentRevision;arcadeSummary=Engine.Snapshot();}DrawArcade(dc,left,trackW,h,arcadeSummary!,phase);}
+        if(TimeUs<FromUs){var countdownY=Arcade==null?h*.35:line-70;Txt(dc,Math.Max(1,(int)Math.Ceiling((FromUs-TimeUs)/1_000_000.0/(double)Rate)).ToString(),w/2,countdownY,Arcade==null?76:38,Accent,true);Txt(dc,"READY TO DROP",w/2,countdownY+(Arcade==null?92:48),12,Ui.Muted,true);}
         var progressTime=hide?((TimeUs/Arcade!.BeatUs<24?16:32)*Arcade.BeatUs):TimeUs;var progress=Math.Clamp((progressTime-FromUs)/(double)Math.Max(1,ToUs-FromUs),0,1);dc.DrawRectangle(Ui.Brush("#26303B"),null,new Rect(0,h-3,w,3));dc.DrawRectangle(Ui.Brush(Ui.Lime),null,new Rect(0,h-3,w*progress,3));
+        if(TrackPerformance){var allocated=GC.GetAllocatedBytesForCurrentThread()-allocatedStart;RenderMilliseconds.Add(System.Diagnostics.Stopwatch.GetElapsedTime(renderStart).TotalMilliseconds);RenderAllocatedBytes.Add(allocated);}
+    }
+    void DrawImpacts(DrawingContext dc,double left,double laneW,double line,double top)
+    {
+        var strength=.4+.6*Math.Clamp(Settings.Effects/100,0,1);
+        for(int lane=0;lane<4;lane++){
+            if(impactAt[lane]==long.MinValue||TimeUs<impactAt[lane])continue;
+            var age=(TimeUs-impactAt[lane])/(340_000d*(double)Rate);if(age>=1)continue;
+            var fade=(1-age)*(1-age)*strength;var x=left+(lane+.5)*laneW;
+            var color=impactGrade[lane]=="PERFECT"?"#D6FFF0":colors[lane];
+            dc.PushOpacity(fade*.65);dc.DrawRectangle(inputBeams[lane],null,new Rect(left+lane*laneW+1,Math.Max(top,line-160),laneW-2,Math.Min(160,line-top)));dc.Pop();
+            dc.PushOpacity(fade);dc.DrawLine(Stroke(color,3),new Point(x-laneW*.42,line),new Point(x+laneW*.42,line));
+            dc.DrawEllipse(null,Stroke(color,1.5),new Point(x,line),8+age*laneW*.46,3+age*18);
+            for(int p=0;p<7;p++){
+                var spread=(p-3)/3d;var px=x+spread*age*laneW*.48;var py=line-8-age*(28+(p%3)*24);
+                dc.DrawLine(Stroke(color,p%2==0?2:1),new Point(px,py),new Point(px,py-4-age*9));
+            }dc.Pop();
+        }
     }
     void DrawArcade(DrawingContext dc,double left,double width,double h,RunSummary summary,string phase)
     {
@@ -72,7 +124,7 @@ public sealed class GameSurface : FrameworkElement
     }
     void DrawMemoryArcade(DrawingContext dc,double left,double width,double h,RunSummary summary,string phase)
     {
-        var a=Arcade!;var line=h*.79;var center=left+width/2;
+        var a=Arcade!;var line=h*Settings.JudgmentLinePercent/100;var center=left+width/2;
         Txt(dc,a.Title,35,56,22,Ui.Lavender);
         Txt(dc,$"ROUND {a.RoundAt(TimeUs)+1:00} / {a.RoundCount:00}",35,94,11,Ui.Dim);
         Txt(dc,phase switch{"listen"=>"먼저 듣고 순서를 기억하세요","respond"=>"같은 순서와 간격으로 답해요","plan"=>"네 방향을 왼쪽부터 기억하세요","execute"=>"한 박에 한 명령씩 실행해요","prepare"=>"준비","complete"=>"완료",_=>"리듬에 맞춰 플레이해요"},35,125,13,Ui.Muted);
@@ -85,7 +137,7 @@ public sealed class GameSurface : FrameworkElement
             for(var index=0;index<2;index++)
             {
                 var lane=index==0?0:2;var lit=cue?.Lane==lane;var r=new Rect(padLeft+index*(padW+18),padY,padW,105);
-                dc.DrawRoundedRectangle(Ui.Brush(lit?"#3B4554":Pressed[lane]?"#33412E":"#252E3C"),new Pen(Ui.Brush(lit?Ui.Lavender:"#465366"),1),r,11,11);
+                dc.DrawRoundedRectangle(Ui.Brush(lit?"#3B4554":Pressed[lane]?"#33412E":"#252E3C"),Stroke(lit?Ui.Lavender:"#465366",1),r,11,11);
                 Txt(dc,System.Windows.Input.KeyInterop.KeyFromVirtualKey(Settings.Keys[lane]).ToString(),r.X+padW/2,r.Y+25,29,lit?Ui.Lavender:Ui.TextColor,true);
                 Txt(dc,index==0?"LEFT":"RIGHT",r.X+padW/2,r.Y+72,10,Ui.Muted,true);
             }
@@ -105,7 +157,7 @@ public sealed class GameSurface : FrameworkElement
         for(int row=0;row<5;row++)for(int column=0;column<5;column++)
         {
             var goal=column==route.Goal[0]&&row==route.Goal[1];var r=new Rect(gridX+column*31,gridY+row*31,26,26);
-            dc.DrawRoundedRectangle(Ui.Brush(goal?"#414D37":"#27303C"),goal?new Pen(Ui.Brush(arrived?Ui.Lime:"#A5AE82"),1):null,r,4,4);
+            dc.DrawRoundedRectangle(Ui.Brush(goal?"#414D37":"#27303C"),goal?Stroke(arrived?Ui.Lime:"#A5AE82",1):null,r,4,4);
             if(goal)Txt(dc,"◇",r.X+13,r.Y+2,16,"#C4C99D",true);
             if(column==pos[0]&&row==pos[1])dc.DrawEllipse(Ui.Brush(Ui.Lime),null,new Point(r.X+13,r.Y+13),7,7);
         }
@@ -116,7 +168,7 @@ public sealed class GameSurface : FrameworkElement
             var reveal=phase is "plan" or "prepare" or "complete"||judgment!=null;
             var color=judgment?.Grade=="MISS"?"#DBA29E":judgment!=null?Ui.Lime:Ui.Lavender;
             var r=new Rect(commandX+index*50,commandY,38,37);
-            dc.DrawRoundedRectangle(Ui.Brush(judgment==null?"#28313E":judgment.Grade=="MISS"?"#3B2D32":"#303C2A"),new Pen(Ui.Brush(judgment==null?"#455165":color),1),r,6,6);
+            dc.DrawRoundedRectangle(Ui.Brush(judgment==null?"#28313E":judgment.Grade=="MISS"?"#3B2D32":"#303C2A"),Stroke(judgment==null?"#455165":color,1),r,6,6);
             Txt(dc,reveal?arrows[route.Commands[index]]:"·",r.X+19,r.Y+4,22,color,true);
         }
         DrawBeatDots(dc,center,commandY+57);

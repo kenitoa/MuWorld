@@ -30,7 +30,7 @@ public sealed class NativeAudio : IDisposable
     private sealed record ClockAnchor(ulong Position, ulong Frequency, ulong Qpc100Ns, long ObservedQpc);
     private sealed record TimedTone(long Frame, float[] Samples);
     private sealed record Transport(SynthBuffer? Buffer, long StartFrame, long SourceFrame, long FromUs, long ToUs,
-        decimal Rate, bool IsCue, TimedTone[] Tones, int Bpm = 0, bool Metronome = false, bool Paused = false, long PausedUs = 0);
+        decimal Rate, bool IsCue, TimedTone[] Tones, int Bpm = 0, bool Metronome = false, bool Paused = false, long PausedUs = 0, bool Preview = false);
     private sealed class Voice { public float[]? Samples; public int Position; }
     private readonly object _lifecycleGate = new(), _cacheGate = new();
     private readonly SemaphoreSlim _renderGate = new(1, 1);
@@ -40,6 +40,7 @@ public sealed class NativeAudio : IDisposable
     private readonly Dictionary<string, Task<SynthBuffer>> _pending = new();
     private readonly LinkedList<string> _recent = new();
     private readonly float[][] _hitBuffers = Enumerable.Range(0, 4).Select(lane => Synthesizer.ToneBuffer(lane)).ToArray();
+    private readonly float[][] _menuBuffers = [Synthesizer.ToneBuffer(1,35_000),Synthesizer.ToneBuffer(3,120_000,true)];
     private readonly float[] _strongClick = Synthesizer.ToneBuffer(0, 35_000, true), _weakClick = Synthesizer.ToneBuffer(1, 35_000, true);
     private readonly Voice[] _voices = Enumerable.Range(0, 32).Select(_ => new Voice()).ToArray();
     private Thread? _thread;
@@ -127,7 +128,7 @@ public sealed class NativeAudio : IDisposable
 
     public async Task PrepareAsync(Song song, decimal rate) => await GetBufferAsync(song, rate).ConfigureAwait(false);
 
-    public async Task StartAsync(Song song, decimal rate = 1m, long fromUs = 0, long? toUs = null, double leadInSec = 2, bool metronome = false)
+    public async Task StartAsync(Song song, decimal rate = 1m, long fromUs = 0, long? toUs = null, double leadInSec = 2, bool metronome = false, bool preview = false)
     {
         long generation = Interlocked.Increment(ref _generation);
         Volatile.Write(ref _state, "preparing");
@@ -140,7 +141,7 @@ public sealed class NativeAudio : IDisposable
             long duration = (long)Math.Round(song.DurationSec * 1_000_000);
             long end = toUs ?? duration;
             if (fromUs < 0 || end <= fromUs || end > duration) throw new ArgumentOutOfRangeException(nameof(fromUs));
-            Schedule(buffer, rate, fromUs, end, leadInSec, false, song.Bpm, metronome);
+            Schedule(buffer, rate, fromUs, end, leadInSec, false, song.Bpm, metronome,preview);
         }
         catch (Exception exception) { if (generation == Volatile.Read(ref _generation)) SignalFault(exception.Message); throw; }
     }
@@ -159,7 +160,7 @@ public sealed class NativeAudio : IDisposable
         catch (Exception exception) { if (generation == Volatile.Read(ref _generation)) SignalFault(exception.Message); throw; }
     }
 
-    private void Schedule(SynthBuffer buffer, decimal rate, long fromUs, long toUs, double leadInSec, bool cue, int bpm, bool metronome)
+    private void Schedule(SynthBuffer buffer, decimal rate, long fromUs, long toUs, double leadInSec, bool cue, int bpm, bool metronome,bool preview=false)
     {
         leadInSec = Math.Clamp(leadInSec, 0, 8);
         // Use the queued stream frame, so no guessed output latency enters the timing equation.
@@ -178,7 +179,7 @@ public sealed class NativeAudio : IDisposable
             }
         }
         long sourceFrame = (long)Math.Round(fromUs / rate * SampleRate / 1_000_000m);
-        Volatile.Write(ref _transport, new(buffer, startFrame, sourceFrame, fromUs, toUs, rate, cue, tones.ToArray(), bpm, metronome));
+        Volatile.Write(ref _transport, new(buffer, startFrame, sourceFrame, fromUs, toUs, rate, cue, tones.ToArray(), bpm, metronome,Preview:preview));
         Volatile.Write(ref _lastPositionUs, fromUs);
         Volatile.Write(ref _state, "running");
     }
@@ -238,6 +239,7 @@ public sealed class NativeAudio : IDisposable
     }
 
     public void Hit(int lane) { if (lane is >= 0 and < 4 && _disposed == 0 && Volatile.Read(ref _clock) != null) _hits.Enqueue(lane); }
+    public void MenuSound(bool confirm=false){if(_disposed==0&&Volatile.Read(ref _clock)!=null)_hits.Enqueue(confirm?5:4);}
 
     private void Fill(float[] data, int frames, long firstFrame)
     {
@@ -254,6 +256,7 @@ public sealed class NativeAudio : IDisposable
                     long relative = firstFrame + frame - transport.StartFrame, sourceFrame = transport.SourceFrame + relative;
                     if (relative < 0 || relative >= maxFrames || sourceFrame < 0 || sourceFrame >= source.FrameCount) continue;
                     float gain = musicGain;
+                    if(transport.Preview)gain *= .55f*(float)Math.Min(1,Math.Min(relative/(SampleRate*.35),(maxFrames-1-relative)/(SampleRate*.65)));
                     // Small edge ramps prevent a click when practice starts or ends mid-waveform.
                     if (!transport.IsCue) gain *= (float)Math.Min(1, Math.Min(relative / 240d, (maxFrames - 1 - relative) / 240d));
                     data[frame * 2] += source.Samples[sourceFrame * 2] * gain;
@@ -273,7 +276,7 @@ public sealed class NativeAudio : IDisposable
         while (_hits.TryDequeue(out int lane))
         {
             if (lane < 0) { foreach (var oldVoice in _voices) oldVoice.Samples = null; continue; }
-            var voice = _voices[_nextVoice++ % _voices.Length]; voice.Samples = _hitBuffers[lane]; voice.Position = 0;
+            var voice = _voices[_nextVoice++ % _voices.Length]; voice.Samples = lane>=4?_menuBuffers[lane-4]:_hitBuffers[lane]; voice.Position = 0;
         }
         foreach (var voice in _voices)
         {

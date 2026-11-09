@@ -15,7 +15,8 @@ public partial class MainWindow
         p.Children.Add(Ui.Columns([-1,16,-1,16,-1],Ui.Card(Ui.Metric("완료한 플레이",store.Records.Count(r=>r.Completed).ToString(),"모든 모드")),new Border(),Ui.Card(Ui.Metric("최고 정확도",runs.Count>0?$"{runs.Max(r=>r.Summary.Accuracy):0.00}%":"—","일반 플레이",Ui.Lime)),new Border(),Ui.Card(Ui.Metric("최고 콤보",runs.Count>0?runs.Max(r=>r.Summary.MaxCombo).ToString():"—","일반 플레이"))));
         p.Children.Add(Ui.Gap(22));
         if(store.Records.Count==0){p.Children.Add(Ui.Card(Ui.Stack(Ui.Gap(20),Ui.Text("첫 리듬이, 첫 기록이 됩니다.",25,Ui.TextColor,true),Ui.Gap(12),Ui.Text("곡을 완료하면 입력 편차, 레인별 안정성, 패턴별 약점과 추천 연습을 확인할 수 있어요.",14,Ui.Muted),Ui.Gap(25),Ui.Button("음악 고르러 가기    →",()=>Navigate("music"),true),Ui.Gap(20))));return p;}
-        var records=store.Records.OrderByDescending(r=>r.CreatedAt).ToList();
+        var records=FilteredRecords().OrderByDescending(r=>r.CreatedAt).ToList();
+        if(records.Count==0){p.Children.Add(Ui.Card(Ui.Text("\uC120\uD0DD\uD55C \uC870\uAC74\uC758 \uAE30\uB85D\uC774 \uC5C6\uC5B4\uC694.",16,Ui.Muted)));return p;}
         var comparable=Analytics.CompareRuns(records).FirstOrDefault()??new List<PlayRecord>();
         p.Children.Add(Ui.Card(Ui.Stack(Ui.Text("같은 조건에서의 변화",20,Ui.TextColor,true),Ui.Gap(7),Ui.Text("최근 일반 채보 · 동일 장치 / 키 / 보정 / 속도 / 판정 · "+comparable.Count+"회",12,Ui.Muted),new AnalyticsPlot{Mode="growth",Records=comparable,Height=190})));p.Children.Add(Ui.Gap(23));
         var badges=new[]{("첫걸음",store.Records.Any(r=>r.Completed)),("흔들림 없이",runs.Any(r=>r.Summary.MaxCombo>=100)),("클린 플레이",runs.Any(r=>r.Summary.Counts.GetValueOrDefault("MISS")==0)),("정교한 리듬",runs.Any(r=>r.Summary.Accuracy>=95)),("꾸준한 연습",store.Records.Count(r=>r.Mode=="practice"&&r.Completed)>=5)};
@@ -25,7 +26,7 @@ public partial class MainWindow
         return p;
     }
     static string ModeName(string mode)=>mode switch{"practice"=>"연습","arcade"=>"아케이드","tutorial"=>"가이드",_=>"일반"};
-    void ShowResult(PlayRecord record,bool replay=false)
+    void ShowAnalysis(PlayRecord record,bool replay=false)
     {
         var a=record.Analysis;var s=record.Summary;var song=content.Songs.FirstOrDefault(t=>t.Id==record.SongId);currentPage="records";RenderNavigation();
         var p=Ui.Stack(Heading(replay?"REPLAY FINISHED":"SESSION REPORT",record.Completed?"좋은 리듬이었어요.":"잠깐 쉬어가도 괜찮아요.",$"{song?.Title??record.ChartId}  ·  {ModeName(record.Mode)}  ·  {record.Difficulty.ToUpper()}  ·  속도 {record.Rate*100:0}%  ·  판정 폭 ×{record.Settings.WindowScale:0.##}{(record.Interrupted?" · 일시정지/중단 포함":"")}"));
@@ -42,6 +43,6 @@ public partial class MainWindow
         p.Margin=new Thickness(34,12,34,20);page.Content=new ScrollViewer{Content=p};
     }
     Chart ResolveChart(PlayRecord r)=>content.Drills.FirstOrDefault(c=>c.Id==r.ChartId)??(r.Mode=="arcade"?ContentLibrary.CreateArcade(r.Environment.GetValueOrDefault("arcade","echo")).Chart:content.GetChart(r.SongId,r.Difficulty));
-    void ReplayChart(PlayRecord r,bool replay){var song=content.Songs.FirstOrDefault(s=>s.Id==r.SongId)??content.Songs[0];var arcade=r.Mode=="arcade"?ContentLibrary.CreateArcade(r.Environment.GetValueOrDefault("arcade","echo")):null;_=StartGame(song,ResolveChart(r),r.Mode,r.Rate,r.FromUs,r.ToUs,arcade,replay?r:null);}
+    void ReplayChart(PlayRecord r,bool replay){pendingChallenge=r.Environment.GetValueOrDefault("challenge");var song=content.Songs.FirstOrDefault(s=>s.Id==r.SongId)??content.Songs[0];var arcade=r.Mode=="arcade"?ContentLibrary.CreateArcade(r.Environment.GetValueOrDefault("arcade","echo")):null;_=StartGame(song,ResolveChart(r),r.Mode,r.Rate,r.FromUs,r.ToUs,arcade,replay?r:null);}
     void ExportCsv(PlayRecord r){var dialog=new SaveFileDialog{Title="판정 분석 CSV 저장",FileName=$"MuWorld-{r.CreatedAt:yyyyMMdd-HHmm}.csv",Filter="CSV 파일|*.csv"};if(dialog.ShowDialog(this)==true){File.WriteAllText(dialog.FileName,Analytics.ToCsv(r),new System.Text.UTF8Encoding(false));Notify("판정별 데이터를 CSV로 저장했습니다.");}}
 }

@@ -78,6 +78,11 @@ public class Settings
     public bool ShowTiming { get; set; }
     public bool ShowCombo { get; set; } = true;
     public bool HighContrast { get; set; }
+    public double NoteHeight { get; set; } = 11;
+    public double JudgmentLinePercent { get; set; } = 79;
+    public bool ShowAccuracy { get; set; } = true;
+    public bool ShowJudgment { get; set; } = true;
+    public bool MenuMotion { get; set; } = true;
     public double UiScale { get; set; } = 100;
     public string Preset { get; set; } = "comfort";
     public decimal PracticeRate { get; set; } = .8m;
@@ -239,6 +244,7 @@ public class PlayRecord
 
 public class CalibrationProfile
 {
+    public Settings? Configuration { get; set; }
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public string Name { get; set; } = "";
     public long InputOffsetUs { get; set; }

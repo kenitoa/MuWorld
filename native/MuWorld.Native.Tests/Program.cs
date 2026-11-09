@@ -267,5 +267,67 @@ Run("slower native music preserves the measured musical pitch rather than resamp
     True(Energy(slow, 220) > Energy(slow, 176) * 20, "A resampled 0.8x A3 bass would shift to 176Hz; native synthesis must remain at 220Hz.");
 });
 
+Run("music filters separate attempts, favorites, difficulty and full combos",()=>{
+    Song[] songs=[new(){Id="glasshouse",Title="Glasshouse",Genre="Ambient"},new(){Id="other",Title="Other"},new(){Id="new",Title="New"}];
+    var hit=Record();var interrupted=Record("interrupted");interrupted.SongId="other";interrupted.Interrupted=true;interrupted.CreatedAt=hit.CreatedAt.AddHours(1);
+    PlayRecord[] runs=[hit,interrupted];var favorites=new HashSet<string>{"other"};
+    Equal("other",MenuRules.Songs(songs,runs,favorites,"favorites","normal","").Single().Id);
+    Equal("other",MenuRules.Songs(songs,runs,favorites,"recent","normal","").First().Id);
+    Equal("new",MenuRules.Songs(songs,runs,favorites,"unplayed","normal","").Single().Id);
+    Equal(0,MenuRules.Songs(songs,runs,favorites,"combo","normal","").Count);
+    hit.Summary.MaxCombo=0;Equal("glasshouse",MenuRules.Songs(songs,runs,favorites,"combo","normal","").Single().Id);
+    Equal(0,MenuRules.Songs(songs,runs,favorites,"combo","hard","").Count);
+    Equal("glasshouse",MenuRules.Songs(songs,runs,favorites,"all","normal","AMBIENT").Single().Id);
+    Equal(0,MenuRules.Songs(songs,runs,favorites,"all","normal","missing").Count);
+});
+Run("challenge goals require valid completion and exact thresholds",()=>{
+    var r=Record();True(MenuRules.ChallengePassed("clear",r));True(MenuRules.ChallengePassed("fullcombo",r));
+    r.Summary.Accuracy=94.99;True(MenuRules.ChallengePassed("accuracy90",r));True(!MenuRules.ChallengePassed("accuracy95",r));
+    r.Summary.Accuracy=95;True(MenuRules.ChallengePassed("accuracy95",r));
+    r.Summary.MaxCombo=49;True(!MenuRules.ChallengePassed("combo50",r));r.Summary.MaxCombo=50;True(MenuRules.ChallengePassed("combo50",r));
+    True(!MenuRules.ChallengePassed("hard",r));r.Difficulty="hard";True(MenuRules.ChallengePassed("hard",r));
+    r.Interrupted=true;True(!MenuRules.ChallengePassed("clear",r));r.Interrupted=false;r.Completed=false;True(!MenuRules.ChallengePassed("accuracy95",r));
+    r.Completed=true;r.Summary.TotalUnits=0;True(!MenuRules.FullCombo(r));True(!MenuRules.ChallengePassed("unknown",r));
+});
+Run("challenge identity and success survive saved record roundtrip",()=>{
+    var dir=TempDirectory();try{var store=new LocalStore(dir);var r=Record();r.Environment["challenge"]="fullcombo";store.AddRecord(r);var restored=new LocalStore(dir).Records.Single();Equal("fullcombo",restored.Environment["challenge"]);True(MenuRules.ChallengePassed(restored.Environment["challenge"],restored));}finally{Directory.Delete(dir,true);}
+});
+Run("live HUD matches authoritative summaries through holds and late corrections",()=>{
+    var e=new RhythmEngine(C(N("hold",0,1_000_000,2_000_000),N("tap",1,1_500_000),N("late",2,2_500_000)),S());
+    void Check(){var hud=e.GetHud();var snapshot=e.Snapshot();Equal(snapshot.Accuracy,hud.Accuracy);Equal(snapshot.Score,hud.Score);Equal(snapshot.Combo,hud.Combo);Equal(snapshot.MaxCombo,hud.MaxCombo);Equal(snapshot.JudgedUnits,hud.JudgedUnits);Equal(snapshot.TotalUnits,hud.TotalUnits);}
+    Check();e.Advance(3_000_000);Check();e.Input(0,true,1_000_000);Check();e.Input(0,false,1_999_999);Check();e.Input(1,true,1_530_000);Check();e.Input(2,true,2_500_000);Check();e.Finish();Check();
+});
+Run("live HUD reads allocate no history copies on a dense chart",()=>{
+    var notes=Enumerable.Range(0,1000).Select(i=>N("dense-"+i,i%4,100_000+i*1000)).ToArray();var e=new RhythmEngine(C(notes),S());e.Advance(5_000_000);
+    for(int i=0;i<100;i++)e.GetHud();
+    var bytes=GC.GetAllocatedBytesForCurrentThread();var clock=System.Diagnostics.Stopwatch.StartNew();double checksum=0;
+    var start=GC.GetAllocatedBytesForCurrentThread();for(int i=0;i<1000;i++)checksum+=e.GetHud().JudgedUnits;var liveBytes=GC.GetAllocatedBytesForCurrentThread()-start;clock.Stop();var liveTime=clock.Elapsed.TotalMilliseconds;
+    start=GC.GetAllocatedBytesForCurrentThread();clock.Restart();for(int i=0;i<1000;i++)checksum+=e.Snapshot().JudgedUnits;clock.Stop();var snapshotBytes=GC.GetAllocatedBytesForCurrentThread()-start;
+    Equal(0L,liveBytes);Equal(2_000_000d,checksum);True(snapshotBytes>liveBytes);
+    Console.WriteLine($"PERF 1000 HUD reads / 1000 judgments: lightweight {liveTime:0.###} ms, {liveBytes:N0} B; full snapshots {clock.Elapsed.TotalMilliseconds:0.###} ms, {snapshotBytes:N0} B");
+});
+Run("expert precision and display settings persist and reject invalid geometry",()=>{
+    var dir=TempDirectory();try{
+        var s=new Settings{InputOffsetUs=12345,VisualOffsetUs=-1234,ApproachMs=301,NoteHeight=4.5,JudgmentLinePercent=55.1,NoteBrightness=149.9,Volume=.703,EffectVolume=.301,PracticeRate=1.237m,WindowScale=.37m,ShowAccuracy=false,ShowJudgment=false,MenuMotion=false};
+        var store=new LocalStore(dir){Settings=s};store.Save();var restored=new LocalStore(dir).Settings;Equal(Json(s),Json(restored));
+        restored.NoteHeight=33;Throws(()=>LocalStore.ValidateSettings(restored));restored.NoteHeight=11;restored.JudgmentLinePercent=double.NaN;Throws(()=>LocalStore.ValidateSettings(restored));
+        var legacy=JsonSerializer.Deserialize<Settings>("{}")!;Equal(11d,legacy.NoteHeight);Equal(79d,legacy.JudgmentLinePercent);True(legacy.ShowAccuracy&&legacy.ShowJudgment&&legacy.MenuMotion);LocalStore.ValidateSettings(legacy);
+    }finally{Directory.Delete(dir,true);}
+});
+Run("full setting profiles roundtrip alongside legacy calibration profiles",()=>{
+    var dir=TempDirectory();try{
+        var store=new LocalStore(dir);var settings=new Settings{InputOffsetUs=5001,VisualOffsetUs=-1002,ApproachMs=777,NoteHeight=18.5,MenuMotion=false,PracticeRate=1.25m};
+        store.Profiles.Add(new CalibrationProfile{Name="legacy"});
+        store.Profiles.Add(new CalibrationProfile{Name="expert",InputOffsetUs=settings.InputOffsetUs,VisualOffsetUs=settings.VisualOffsetUs,Keys=settings.Keys.ToArray(),Configuration=settings.Clone()});store.Save();
+        var profiles=new LocalStore(dir).Profiles;True(profiles[0].Configuration==null);Equal(Json(settings),Json(profiles[1].Configuration));
+        var applied=profiles[1].Configuration!.Clone();applied.Keys[0]=0x41;Equal(0x44,profiles[1].Configuration!.Keys[0]);
+        profiles[1].Configuration!.InputOffsetUs++;store.Profiles=profiles;Throws(()=>store.Save());
+    }finally{Directory.Delete(dir,true);}
+});
+Run("visual customization never changes timing judgments",()=>{
+    var chart=C(N("a",0,1_000_000),N("b",1,2_000_000,3_000_000));var normal=new RhythmEngine(chart,S());var visual=S();visual.NoteHeight=32;visual.JudgmentLinePercent=55;visual.ShowAccuracy=false;visual.ShowJudgment=false;var custom=new RhythmEngine(chart,visual);
+    foreach(var engine in new[]{normal,custom}){engine.Input(0,true,1_005_000);engine.Input(1,true,2_000_000);engine.Input(1,false,3_000_000);}
+    Equal(Json(normal.Finish()),Json(custom.Finish()));
+});
 Console.WriteLine($"\nNative core self-tests: {passed} passed, {failures.Count} failed");
 if (failures.Count > 0) { foreach (var failure in failures) Console.Error.WriteLine(failure); Environment.ExitCode = 1; }

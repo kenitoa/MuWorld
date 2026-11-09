@@ -150,6 +150,7 @@ public sealed class LocalStore
         Require(s.InputOffsetUs is >= -500_000 and <= 500_000 && s.VisualOffsetUs is >= -500_000 and <= 500_000, "보정값의 허용 범위를 벗어났습니다.");
         Require(s.ApproachMs is >= 300 and <= 3000 && Finite(s.Volume, 0, 1) && Finite(s.EffectVolume, 0, 1), "화면 속도 또는 볼륨이 유효하지 않습니다.");
         Require(Finite(s.LaneWidth, 60, 180) && Finite(s.NoteBrightness, 10, 150) && Finite(s.BackgroundBrightness, 0, 150) && Finite(s.Effects, 0, 100) && Finite(s.UiScale, 75, 150), "화면 설정이 유효하지 않습니다.");
+        Require(Finite(s.NoteHeight,4,32) && Finite(s.JudgmentLinePercent,55,85), "노트 두께 또는 판정선 위치가 유효하지 않습니다.");
         Require(s.PracticeRate is >= .5m and <= 1.5m && s.WindowScale is >= .25m and <= 2m, "연습 속도 또는 판정 폭이 유효하지 않습니다.");
         Require(Finite(s.PracticeFromSec, 0, 3599) && Finite(s.PracticeToSec, .001, 3600) && s.PracticeToSec > s.PracticeFromSec, "연습 종료는 시작보다 뒤여야 합니다.");
         Require(new[] { "comfort", "focus", "custom", "highContrast", "contrast" }.Contains(s.Preset), "알 수 없는 화면 프리셋입니다.");
@@ -169,6 +170,7 @@ public sealed class LocalStore
             Require(Label(p.Id) && Label(p.Name, 80) && p.InputOffsetUs is >= -500_000 and <= 500_000 && p.VisualOffsetUs is >= -500_000 and <= 500_000 && p.UpdatedAt != default, "보정 프로필 값이 유효하지 않습니다.");
             Require(p.DeviceId is not null && p.DeviceId.Length <= 2000 && p.DeviceName is not null && p.DeviceName.Length <= 1000, "장치 프로필이 유효하지 않습니다.");
             ValidateKeys(p.Keys);
+            if(p.Configuration is { } configuration){ValidateSettings(configuration);Require(configuration.InputOffsetUs==p.InputOffsetUs&&configuration.VisualOffsetUs==p.VisualOffsetUs&&configuration.Keys.SequenceEqual(p.Keys),"설정 프로필의 키 또는 보정값이 일치하지 않습니다.");}
         }
     }
     public static void ValidateRecord(PlayRecord r)
